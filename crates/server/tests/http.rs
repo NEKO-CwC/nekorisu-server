@@ -942,6 +942,10 @@ async fn mcp_and_oauth_are_off_without_a_public_url() {
     let register = post_json("/oauth/register", json!({ "redirect_uris": [REDIRECT] }), None);
     assert_eq!(send(&f.app, register).await.0, StatusCode::NOT_FOUND);
     assert_eq!(
+        send(&f.app, form("/oauth/revoke", &[("token", "nkr_x")])).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
         send(&f.app, form("/oauth/token", &[("grant_type", "refresh_token")]))
             .await
             .0,
@@ -993,6 +997,8 @@ async fn discovery_documents_and_the_challenge() {
     assert_eq!(m["authorization_endpoint"], "https://nekorisu.example/oauth/authorize");
     assert_eq!(m["token_endpoint"], "https://nekorisu.example/oauth/token");
     assert_eq!(m["registration_endpoint"], "https://nekorisu.example/oauth/register");
+    assert_eq!(m["revocation_endpoint"], "https://nekorisu.example/oauth/revoke");
+    assert_eq!(m["revocation_endpoint_auth_methods_supported"], json!(["none"]));
     assert_eq!(m["response_types_supported"], json!(["code"]));
     assert_eq!(
         m["grant_types_supported"],
@@ -1388,6 +1394,61 @@ async fn apps_are_listed_and_revoked_in_the_panel() {
     let (status, _, body) = send(&f.app, post_json(&revoke, json!({}), Some(&cookie))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json_of(&body)["error"]["code"], "app_not_found");
+}
+
+#[tokio::test]
+async fn an_app_signing_out_revokes_its_grant() {
+    let f = fixture(Some(BASE)).await;
+    let cookie = sign_in(&f).await;
+    let revoke = |pairs: Vec<(&'static str, String)>| {
+        let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        form("/oauth/revoke", &pairs)
+    };
+
+    // Signing out with the refresh token: both tokens stop working, the app leaves the panel.
+    let (client_id, tokens) = connect(&f).await;
+    let refresh_token = tokens["refresh_token"].as_str().unwrap().to_string();
+    let request = revoke(vec![
+        ("token", refresh_token.clone()),
+        ("token_type_hint", "refresh_token".into()),
+        ("client_id", client_id.clone()),
+    ]);
+    let (status, headers, _) = send(&f.app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(mcp_status(&f, access(&tokens)).await, StatusCode::UNAUTHORIZED);
+    let (status, _) = refresh(&f, &client_id, &refresh_token).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, _, body) = send(&f.app, get("/api/oauth/apps", Some(&cookie))).await;
+    assert_eq!(json_of(&body)["items"], json!([]));
+
+    // Again, or with a token never issued: 200 all the same (RFC 7009 §2.2).
+    let (status, _, _) = send(&f.app, revoke(vec![("token", refresh_token)])).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&f.app, revoke(vec![("token", "nka_made-up".into())])).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // With the access token alone, no client id: the grant goes too.
+    let (_, tokens) = connect(&f).await;
+    let (status, _, _) = send(&f.app, revoke(vec![("token", access(&tokens).to_string())])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mcp_status(&f, access(&tokens)).await, StatusCode::UNAUTHORIZED);
+
+    // Another client cannot sign this one out.
+    let (_, tokens) = connect(&f).await;
+    let request = revoke(vec![
+        ("token", access(&tokens).to_string()),
+        ("client_id", "nk-someone-else".into()),
+    ]);
+    let (status, _, body) = send(&f.app, request).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(json_of(&body)["error"], "invalid_client");
+    assert_eq!(mcp_status(&f, access(&tokens)).await, StatusCode::OK);
+
+    // No token: a malformed request.
+    let (status, _, body) = send(&f.app, revoke(vec![])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(&body)["error"], "invalid_request");
 }
 
 #[tokio::test]

@@ -316,6 +316,20 @@ impl Db {
     }
 
     /// The grant behind a live access token.
+    /// The grant a token belongs to (access or refresh, live or not) and the client it was
+    /// issued to: what an app signing out names.
+    pub async fn token_owner(&self, token_hash: &str) -> Result<Option<(String, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT t.grant_id, g.client_id \
+             FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id \
+             WHERE t.token_hash = ?",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("grant_id"), r.get("client_id"))))
+    }
+
     pub async fn access(&self, token_hash: &str, now: i64) -> Result<Option<AccessRow>, sqlx::Error> {
         let row = sqlx::query(
             "SELECT t.grant_id, g.resource, g.scope, g.last_used_ms \

@@ -64,6 +64,7 @@ pub fn router(state: Shared) -> Router {
             get(oauth::authorize_page).post(oauth::authorize_decision),
         )
         .route("/oauth/token", post(oauth::token))
+        .route("/oauth/revoke", post(oauth::revoke))
         .route("/healthz", get(|| async { "ok" }))
         .fallback(web::serve)
         .layer(middleware::from_fn(api::security_headers))

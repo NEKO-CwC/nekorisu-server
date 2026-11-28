@@ -430,6 +430,8 @@ pub async fn server_metadata(State(s): State<Shared>) -> Response {
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
+        "revocation_endpoint": format!("{}/oauth/revoke", ep.issuer),
+        "revocation_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": [SCOPE],
         "authorization_response_iss_parameter_supported": true,
     });
@@ -933,6 +935,46 @@ pub async fn token(State(s): State<Shared>, headers: HeaderMap, body: Bytes) -> 
             "only authorization_code and refresh_token",
         ),
     }
+}
+
+/// `POST /oauth/revoke` (RFC 7009): an app signing out (Claude Code's `claude mcp logout`
+/// calls it). The token's whole grant goes, as with "revoke" in the panel. A token the server
+/// does not know gets 200 as well, as the RFC asks; one issued to another client is refused.
+pub async fn revoke(State(s): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    if s.oauth.endpoints().is_none() {
+        return not_found();
+    }
+    let params = Params::parse(&body);
+    if params.duplicated() {
+        return bad_request("a parameter is given more than once");
+    }
+    let client_id = match token_client_id(&headers, &params) {
+        Ok(id) => id,
+        Err(why) => return bad_request(why),
+    };
+    let Some(token) = params.one("token").ok().flatten().filter(|t| !t.is_empty()) else {
+        return bad_request("token is required");
+    };
+    match s.oauth.db.token_owner(&hash(&token)).await {
+        Ok(Some((grant_id, owner))) => {
+            if client_id.as_deref().is_some_and(|id| id != owner) {
+                return token_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_client",
+                    "the token was issued to another client",
+                );
+            }
+            if let Err(e) = s.oauth.db.revoke(&grant_id).await {
+                return server_error(e);
+            }
+            tracing::info!(grant = %grant_id, "an app signed out; its authorisation was revoked");
+        }
+        Ok(None) => {}
+        Err(e) => return server_error(e),
+    }
+    let mut response = StatusCode::OK.into_response();
+    no_store(&mut response);
+    response
 }
 
 /// What a token request uses up (by hash): the code, or the refresh token.

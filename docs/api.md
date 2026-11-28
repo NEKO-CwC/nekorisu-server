@@ -331,6 +331,7 @@ codex mcp login nekorisu-server
 | `GET /oauth/authorize` | 检查请求，给人看授权页（见下） |
 | `POST /oauth/authorize` | 授权页提交：批准要管理员密码；成功 `302` 回到 `redirect_uri`，带 `code`、`state`、`iss` |
 | `POST /oauth/token` | `authorization_code` 和 `refresh_token` 两种 |
+| `POST /oauth/revoke` | 应用退出登录（RFC 7009）：`token` 是它的访问令牌或刷新令牌，整个授权撤销，和 panel 上撤销一样；带了 `client_id` 而令牌不是发给它的，返回 `401 invalid_client`；不认识的令牌也返回 `200`。Claude Code 的 `claude mcp logout` 会调它；Codex 退出登录不通知服务端，要在 panel 上撤销 |
 
 - **范围**只有一个：`nekorisu:read`（读会话、设备、导出）。请求里带 `offline_access` 也行，不影响什么；别的范围返回 `invalid_scope`。
 - **客户端**：`client_id` 是 https 网址时，服务端去取那个网址上的说明文档（Client ID Metadata Document），要求里面的 `client_id` 就是这个网址、有 `client_name` 和 `redirect_uris`，缓存 10 分钟；只连公网地址，5 秒超时，最大 64 KiB。198.18.0.0/15 不算公网：fake-IP 的 DNS 代理（sing-box、Clash 这类）把所有外网域名都解析到这个段，看不出请求真正去哪。服务端所在机器的 DNS 是这种代理时，设 `NEKORISU_DNS_OVER_HTTPS`（如 `https://1.1.1.1/dns-query`，主机必须写 IP），说明文档的域名（每次跳转都一样）改走 DNS over HTTPS（RFC 8484）解析；它出错就取不到文档。没设时用系统的 DNS，解析出来全是 fake-IP 的地址时日志里会这样提示。别的 `client_id` 要先在 `/oauth/register` 注册过。`NEKORISU_OAUTH_CLIENT_METADATA_DOCUMENTS=false` 关掉网址形式，Agent 会改用注册。
